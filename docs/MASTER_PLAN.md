@@ -2494,3 +2494,9 @@ smbw.rvz`, `NSMBW_SETUP_IMAGE` pointing at it): the old build deleted the image;
 **What's next**
 - Upstream issue to discuss (CONTRIBUTING asks for one before a large PR).
 - Live Nunchuk switching would need an SDL fix or our own extension polling.
+
+**Later the same day — how to connect**
+- Developer-confirmed routine: change the Nunchuk only with the remote off; turn the remote on and wait until it is connected; then start the game. Light 1 goes solid when the game takes it.
+- A Nunchuk change while the remote was connected, or a remote that connected while the game was starting, gave "Wii Remote with Unknown Extension", flashing lights and no input (logs `nsmbw_pair2`, `nsmbw_pair4`). `nsmbw_pair5` (remote connected first): "with Nunchuk", P1, Nunchuk working.
+- Pairing: WiitarThing's Sync button (PC address as PIN) lets a button press reconnect the remote after power-off; WiitarThing must then be closed. An empty-PIN `DevicePairingWizard` pairing did not survive a power-off.
+- README "Known issues" now describes Wii Remote support instead of "No Wii Remote support".

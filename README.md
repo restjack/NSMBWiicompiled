@@ -149,7 +149,7 @@ Later:
 - **Brief stutters the first time you see a new area.** The game ships with about 2,000 prepared shaders collected from playing through the worlds, but not every area is covered yet; anything missing is compiled on first visit, saved, and does not stutter again.
 - **21:9 is experimental.** It shows more of each level and of the world map, with the HUD at the screen edges and the world unstretched. Rooms narrower than the 21:9 view (most bonus rooms and some pipe rooms) are zoomed in so their walls reach the screen edges; the camera scrolls up and down in them, so a little of the ceiling is off screen until you climb. Aspect ratio changes apply after a restart. 16:10 is not supported (it uses 16:9 with thin bars); 4:3 is the game's own mode, with black bars above and below.
 - **5K and 6K are not available with frame interpolation on**, because they ran badly on the hardware tested.
-- **No Wii Remote support.** Use a keyboard or gamepad.
+- **Wii Remotes are experimental (Windows, tested with one Wii Remote Plus).** Pair the remote with Windows, close WiitarThing/WiinUPro, and turn the remote on and let it connect before starting the game. Plug the Nunchuk in or out only while the remote is off: the remote doesn't handle a change while it is connected. Input tab > "Wii Remotes" turns support off. No pointer, rumble or speaker.
 - Only the PAL and USA discs, revision 1, are supported.
 - **v0.3.0 and earlier deleted a disc image kept inside the game's `disc` folder** when you picked it (issue #10, fixed in 0.3.1). If you used one of those versions that way, re-copy the image.
 - **With an HD texture pack, text is only in HD in English.** Each language has its own font files, and packs are made for the English ones.
