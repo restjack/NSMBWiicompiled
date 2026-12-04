@@ -497,13 +497,12 @@ bool InitializeAuroraWindow(AuroraInfo& outInfo) {
     config.mem1Size = 0;
     config.mem2Size = 0;
 
-    // NSMBW_HIDAPI_WII=1: let SDL open a Bluetooth-paired Wii Remote itself (its HIDAPI Wii driver,
-    // off by default in SDL because it fails with a DolphinBar), so a real remote's buttons and
-    // accelerometer reach the controls code like any gamepad's. Must be set before SDL's joystick
-    // init, which aurora_initialize does. Test-only until it is tried with real remotes.
-    if (const char* wii = std::getenv("NSMBW_HIDAPI_WII"); wii != nullptr && wii[0] == '1') {
-        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "1");
-    }
+    // Let SDL open a Bluetooth-paired Wii Remote itself (its HIDAPI Wii driver, off by default in
+    // SDL because it fails with a DolphinBar), so a real remote's buttons and accelerometer reach
+    // the controls code (nsmbw_controls.cpp, "Wii Remotes"). On unless nsmbw_controls.ini says
+    // wii_remotes = off; NSMBW_HIDAPI_WII=0/1 overrides. Set before SDL's joystick init, which
+    // aurora_initialize does, so remotes paired before launch are found at startup.
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, nsmbw_controls::WiiRemotesEnabled() ? "1" : "0");
     outInfo = aurora_initialize(0, nullptr, &config);
     // Apply the render scale saved by the F10 menu (Config.toml video.resolution_multiplier; 0 =
     // match window size). Unlike MKW's main.cpp path, this init never called VISetFrameBufferScale,

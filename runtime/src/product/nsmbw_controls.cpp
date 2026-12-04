@@ -47,6 +47,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_guid.h>
+#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
@@ -78,6 +79,7 @@ constexpr uint32_t kWpadUp = 1u << 3;
 constexpr uint32_t kWpadPlus = 1u << 4;
 constexpr uint32_t kWpad2 = 1u << 8;
 constexpr uint32_t kWpad1 = 1u << 9;
+constexpr uint32_t kWpadB = 1u << 10;
 constexpr uint32_t kWpadA = 1u << 11;
 constexpr uint32_t kWpadMinus = 1u << 12;
 constexpr uint32_t kHostShake = 1u << 31; // turned into an accelerometer burst by the KPAD override
@@ -286,6 +288,9 @@ std::array<int, kPlayers> g_gyroRange{};
 constexpr int kGyroRangeMin = 10, kGyroRangeMax = 90;
 // True for a few frames after GyroTiltLocked saw a shake (defined with it, below).
 bool MotionShakeLocked(uint32_t chan);
+// Whether SDL may open Bluetooth-paired Wii Remotes itself (see "Wii Remotes" below). Saved as
+// "wii_remotes = on | off"; on by default.
+bool g_wiiRemotes = true;
 bool g_loaded = false;
 
 // A pending "press a button" from a menu.
@@ -345,6 +350,7 @@ void Save() {
     f << "# bindings, each a control name or a combination joined with + (back+start).\n";
     f << "# Player 1 has no prefix (the format before per-player bindings); players 2-4 use p2. .. p4.\n";
     f << "# controller = auto | keyboard | none | pad:<SDL GUID>:<name>\n";
+    f << "wii_remotes = " << (g_wiiRemotes ? "on" : "off") << '\n';
     for (uint32_t p = 0; p < kPlayers; ++p) {
         const std::string prefix = p == 0 ? "" : "p" + std::to_string(p + 1) + ".";
         f << prefix << "controller = " << g_controller[p] << '\n';
@@ -384,6 +390,10 @@ void LoadLocked() {
         if (key.size() > 3 && key[0] == 'p' && key[1] >= '2' && key[1] <= '4' && key[2] == '.') {
             player = uint32_t(key[1] - '1');
             key = key.substr(3);
+        }
+        if (key == "wii_remotes" && player == 0) {
+            g_wiiRemotes = value != "off";
+            continue;
         }
         if (key == "controller") {
             if (value == "auto" || value == "keyboard" || value == "none" || value.rfind("pad:", 0) == 0) {
@@ -537,8 +547,15 @@ std::vector<SDL_Gamepad*> OrderedPads() {
 }
 
 std::string PadGuid(SDL_Gamepad* pad) {
+    SDL_GUID guid = SDL_GetJoystickGUID(SDL_GetGamepadJoystick(pad));
+    // A Wii Remote's GUID ends in its extension type (SDL_hidapi_wii.c sets guid.data[15]; the
+    // gamepad mapping is chosen from it), and plugging a Nunchuk in or out reconnects the remote
+    // with the new one. Without that byte a player who chose this remote keeps it either way.
+    // (Vendor / product as in IsWiiRemote, below.)
+    const uint16_t product = SDL_GetGamepadProduct(pad);
+    if (SDL_GetGamepadVendor(pad) == 0x057E && (product == 0x0306 || product == 0x0330)) guid.data[15] = 0;
     char buf[33] = {};
-    SDL_GUIDToString(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(pad)), buf, int(sizeof(buf)));
+    SDL_GUIDToString(guid, buf, int(sizeof(buf)));
     return buf;
 }
 
@@ -586,6 +603,116 @@ std::array<Device, kPlayers> ResolveLocked() {
         if (!free.empty()) out[p].pad = take(0);
     }
     return out;
+}
+
+// ---- Wii Remotes -------------------------------------------------------------------------------
+// With SDL's HIDAPI Wii driver on (SDL_HINT_JOYSTICK_HIDAPI_WII, set from WiiRemotesEnabled in
+// nsmbw_product.cpp), a Bluetooth-paired Wii Remote is an SDL gamepad with Nintendo's USB ids:
+// vendor 0x057E, product 0x0306 (RVL-CNT-01) or 0x0330 (RVL-CNT-01-TR, MotionPlus built in).
+// SDL 3.4.4 reports its buttons under gamepad names (src/joystick/hidapi/SDL_hidapi_wii.c,
+// HandleWiiRemoteButtonDataAsMainController / HandleNunchuckButtonData):
+//   d-pad -> DPAD_UP/DOWN/LEFT/RIGHT as seen with the remote held upright,
+//   + START, - BACK, HOME GUIDE, 2 NORTH, 1 WEST, A EAST, B SOUTH,
+//   Nunchuk C LEFT_SHOULDER, Z LEFT_TRIGGER (0 or full), stick LEFTX / LEFTY.
+// The game was written for these very buttons, so a Wii Remote skips the action bindings: each
+// button sends its own WPAD bit, and the game's own code does the sideways d-pad rotation, the
+// per-context meanings and the hint list's A, as on a Wii. The remote's accelerometer goes to the
+// KPAD override as real KPADStatus.acc (NsmbwControlsReadRemoteAccel), so shake and tilt are the
+// game's own detectors working on real motion, not the synthesized shake burst.
+// With a Nunchuk the remote is held upright, which this sideways-only port does not model as a
+// Nunchuk (dev_type stays "core"); the Nunchuk is instead mapped to what a sideways remote would
+// press: stick and d-pad = screen directions, A = 2 (jump / confirm), B = 1 (run / back),
+// Z = A (bubble, look around), C = shake.
+constexpr uint16_t kNintendoVendor = 0x057E;
+constexpr uint16_t kWiiRemoteProduct = 0x0306, kWiiRemoteTrProduct = 0x0330;
+
+bool IsWiiRemote(SDL_Gamepad* pad) {
+    if (pad == nullptr || SDL_GetGamepadVendor(pad) != kNintendoVendor) return false;
+    const uint16_t product = SDL_GetGamepadProduct(pad);
+    return product == kWiiRemoteProduct || product == kWiiRemoteTrProduct;
+}
+
+// Plugging a Nunchuk in or out reconnects the remote, and SDL names it for the extension it found:
+// "Nintendo Wii Remote with Nunchuk" (SDL_hidapi_wii.c). The name is used, not the gamepad mapping:
+// with a remote that has MotionPlus inside, SDL_GamepadHasAxis(LEFTX) was false although the name
+// said Nunchuk, and Nunchuk presses arrived as sideways-remote buttons (in-game test, 2026-12-04).
+// That name is set when the remote connects, so the Nunchuk has to be plugged in (or out) before the
+// remote connects. On a remote with MotionPlus inside (RVL-CNT-01-TR) SDL 3.4.4 noticed no Nunchuk
+// being plugged in or out during play, even with its sensors switched off and on again to start
+// MotionPlus (that also gave one 8.9 g accelerometer reading). To switch, turn the remote off and on
+// (in-game tests, 2026-12-04).
+bool WiiRemoteHasNunchuk(SDL_Gamepad* pad) {
+    const char* name = SDL_GetGamepadName(pad);
+    return name != nullptr && std::strstr(name, "Nunchuk") != nullptr;
+}
+
+// The d-pad is read from the joystick, not the gamepad: SDL 3.4.4's mapping for a remote with no
+// extension says "dpup:h0.1,..." (a hat; SDL_gamepad.c, k_eWiiExtensionControllerType_None), but
+// its driver sends the d-pad as joystick buttons 11-14 (SDL_GAMEPAD_BUTTON_DPAD_UP..RIGHT, posted by
+// HandleWiiRemoteButtonDataAsMainController) and has no hat, so SDL_GetGamepadButton never sees it
+// (in-game test, 2026-12-04: every button worked, no direction did). The Nunchuk mapping names
+// those same buttons (dpup:b11,...), so reading the joystick button is right with or without one.
+bool WiiRemoteDpad(SDL_Gamepad* pad, SDL_GamepadButton b) {
+    return SDL_GetJoystickButton(SDL_GetGamepadJoystick(pad), int(b));
+}
+
+uint32_t WiiRemoteBits(SDL_Gamepad* pad) {
+    auto down = [pad](SDL_GamepadButton b) {
+        const bool dpad = b == SDL_GAMEPAD_BUTTON_DPAD_UP || b == SDL_GAMEPAD_BUTTON_DPAD_DOWN ||
+                          b == SDL_GAMEPAD_BUTTON_DPAD_LEFT || b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+        return dpad ? WiiRemoteDpad(pad, b) : SDL_GetGamepadButton(pad, b);
+    };
+    uint32_t w = 0;
+    if (down(SDL_GAMEPAD_BUTTON_START)) w |= kWpadPlus;
+    if (down(SDL_GAMEPAD_BUTTON_BACK)) w |= kWpadMinus;
+    if (!WiiRemoteHasNunchuk(pad)) {
+        if (down(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) w |= kWpadLeft;
+        if (down(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) w |= kWpadRight;
+        if (down(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) w |= kWpadDown;
+        if (down(SDL_GAMEPAD_BUTTON_DPAD_UP)) w |= kWpadUp;
+        if (down(SDL_GAMEPAD_BUTTON_NORTH)) w |= kWpad2;
+        if (down(SDL_GAMEPAD_BUTTON_WEST)) w |= kWpad1;
+        if (down(SDL_GAMEPAD_BUTTON_EAST)) w |= kWpadA;
+        if (down(SDL_GAMEPAD_BUTTON_SOUTH)) w |= kWpadB;
+        return w;
+    }
+    // Upright remote + Nunchuk: directions mean what they say on screen (SDL's +Y is down). The
+    // Nunchuk is read from the joystick, like the d-pad: the driver sends the stick as axes 0 / 1, Z
+    // as axis 4 (full or minimum, never between) and C as button 9 (HandleNunchuckButtonData), which
+    // are the gamepad enum values but need not be what the mapping in use binds.
+    SDL_Joystick* joy = SDL_GetGamepadJoystick(pad);
+    const int x = SDL_GetJoystickAxis(joy, SDL_GAMEPAD_AXIS_LEFTX);
+    const int y = SDL_GetJoystickAxis(joy, SDL_GAMEPAD_AXIS_LEFTY);
+    if (down(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || x <= -kStickThreshold) w |= kScreenLeft;
+    if (down(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || x >= kStickThreshold) w |= kScreenRight;
+    if (down(SDL_GAMEPAD_BUTTON_DPAD_UP) || y <= -kStickThreshold) w |= kScreenUp;
+    if (down(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || y >= kStickThreshold) w |= kScreenDown;
+    if (down(SDL_GAMEPAD_BUTTON_EAST) || down(SDL_GAMEPAD_BUTTON_NORTH)) w |= kWpad2;
+    if (down(SDL_GAMEPAD_BUTTON_SOUTH) || down(SDL_GAMEPAD_BUTTON_WEST)) w |= kWpad1;
+    if (SDL_GetJoystickAxis(joy, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0) w |= kWpadA;
+    if (SDL_GetJoystickButton(joy, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) w |= kHostShake;
+    return w;
+}
+
+// The options menu's view of a Wii Remote button: the standard gamepad button in the same place
+// for how the remote is held, so the menu's d-pad / South / East handling applies. Sideways: the
+// d-pad turned a quarter (as the game reads it), 2 and A select, 1 and B go back.
+int WiiRemoteMenuButton(SDL_Gamepad* pad, int button) {
+    const bool sideways = !WiiRemoteHasNunchuk(pad);
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return sideways ? SDL_GAMEPAD_BUTTON_DPAD_LEFT : button;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return sideways ? SDL_GAMEPAD_BUTTON_DPAD_RIGHT : button;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return sideways ? SDL_GAMEPAD_BUTTON_DPAD_DOWN : button;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return sideways ? SDL_GAMEPAD_BUTTON_DPAD_UP : button;
+    case SDL_GAMEPAD_BUTTON_NORTH: // 2
+    case SDL_GAMEPAD_BUTTON_EAST:  // A
+        return SDL_GAMEPAD_BUTTON_SOUTH;
+    case SDL_GAMEPAD_BUTTON_WEST:  // 1
+    case SDL_GAMEPAD_BUTTON_SOUTH: // B
+        return SDL_GAMEPAD_BUTTON_EAST;
+    case SDL_GAMEPAD_BUTTON_GUIDE: return SDL_GAMEPAD_BUTTON_START; // HOME closes the menu
+    default: return button;
+    }
 }
 
 
@@ -890,6 +1017,7 @@ std::string MenuActionForButton(uint32_t pad, int button) {
     LoadLocked();
     // The player this pad drives; player 1's bindings for a pad nobody uses.
     size_t player = 0;
+    if (IsWiiRemote(SDL_GetGamepadFromID(pad))) return ""; // fixed layout: MenuButtonFor
     const auto devices = ResolveLocked();
     for (size_t p = 0; p < kPlayers; ++p) {
         if (devices[p].pad != nullptr && SDL_GetGamepadID(devices[p].pad) == pad) {
@@ -1165,6 +1293,9 @@ std::string OptionsActionFor(const SDL_Event& e) {
     if (down.count(pressed)) return ""; // already held: no new press
     down.insert(pressed);
     if (g_capture.active) return "";
+    // A Wii Remote's HOME opens and closes the options menu (the game's own HOME Menu is not part
+    // of this port, and HOME is never sent to the game).
+    if (pressed == "guide" && IsWiiRemote(pad)) return "open";
     // A release can be missed (the window lost focus): drop anything SDL no longer reports down.
     int numKeys = 0;
     const bool* keys = device == 0 ? SDL_GetKeyboardState(&numKeys) : nullptr;
@@ -1307,7 +1438,39 @@ bool HasMotionSensor(uint32_t player) {
     LoadLocked();
     if (player >= kPlayers) return false;
     SDL_Gamepad* pad = ResolveLocked()[player].pad;
-    return pad != nullptr && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
+    // A Wii Remote's accelerometer always goes to the game as itself (NsmbwControlsReadRemoteAccel),
+    // so it has no motion-tilt setting.
+    return pad != nullptr && !IsWiiRemote(pad) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
+}
+
+bool WiiRemotesEnabled() {
+    std::lock_guard lock(g_mutex);
+    LoadLocked();
+    if (const char* env = std::getenv("NSMBW_HIDAPI_WII"); env != nullptr && env[0] != '\0') return env[0] != '0';
+    return g_wiiRemotes;
+}
+
+void SetWiiRemotesEnabled(bool on) {
+    {
+        std::lock_guard lock(g_mutex);
+        LoadLocked();
+        g_wiiRemotes = on;
+        Save();
+    }
+    // SDL watches this hint (SDL_hidapi_wii.c registers a hint callback), so remotes connect or
+    // disconnect at once, without a restart.
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, on ? "1" : "0");
+}
+
+bool WiiRemoteDpadJoystickButton(uint32_t joystick, int button) {
+    SDL_Gamepad* p = SDL_GetGamepadFromID(joystick);
+    return IsWiiRemote(p) && !WiiRemoteHasNunchuk(p) && button >= SDL_GAMEPAD_BUTTON_DPAD_UP &&
+           button <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+}
+
+int MenuButtonFor(uint32_t pad, int button) {
+    SDL_Gamepad* p = SDL_GetGamepadFromID(pad);
+    return IsWiiRemote(p) ? WiiRemoteMenuButton(p, button) : button;
 }
 
 } // namespace nsmbw_controls
@@ -1339,7 +1502,11 @@ extern "C" uint32_t NsmbwControlsReadWpad(uint32_t chan) {
     const Context c = CurrentContext();
     const auto& defs = ActionsFor(c);
     const auto& binds = g_bindings[chan < kPlayers ? chan : 0][size_t(c)];
-    const Device device = chan < kPlayers ? ResolveLocked()[chan] : Device{};
+    Device device = chan < kPlayers ? ResolveLocked()[chan] : Device{};
+    // A Wii Remote sends its own buttons (WiiRemoteBits), not bound actions; the player's keys
+    // (player 1 on "auto") still go through the bindings.
+    SDL_Gamepad* const wiiRemote = IsWiiRemote(device.pad) ? device.pad : nullptr;
+    if (wiiRemote != nullptr) device.pad = nullptr;
     int numKeys = 0;
     const bool* keys = device.keyboard ? SDL_GetKeyboardState(&numKeys) : nullptr;
 
@@ -1403,6 +1570,8 @@ extern "C" uint32_t NsmbwControlsReadWpad(uint32_t chan) {
     const uint32_t actions = out;
     const bool hintList = c == Context::Menu && HintListOpen();
     if (hintList) out = ListBit(out);
+    // After the hint-list swap: a remote's A is the game's real A.
+    if (wiiRemote != nullptr) out |= WiiRemoteBits(wiiRemote);
     // NSMBW_LOG_CONTROLS: every change of a player's buttons, with what decided them.
     static const bool log = std::getenv("NSMBW_LOG_CONTROLS") != nullptr;
     static std::array<uint32_t, kPlayers> lastOut{};
@@ -1589,6 +1758,42 @@ extern "C" float NsmbwControlsReadTilt(uint32_t chan) {
     // Motion tilt (off unless gyro_tilt is set) and the bound controls together: whichever tilts
     // further wins, so a stick or key still works while the pad lies flat.
     const float bound = right - left;
-    const float motion = GyroTiltLocked(chan, device.pad);
+    const float motion = GyroTiltLocked(chan, IsWiiRemote(device.pad) ? nullptr : device.pad);
     return std::fabs(motion) > std::fabs(bound) ? motion : bound;
+}
+
+// Player `chan`'s real accelerometer when a Wii Remote drives it: KPADStatus.acc in g, in KPAD's axes.
+// SDL reports the remote's raw axes reordered (SDL_hidapi_wii.c HandleWiiRemoteAccelData):
+// SDL x = -raw X, SDL y = raw Z, SDL z = raw Y, in m/s^2, with 0x200 as zero and 100 counts per g
+// (nominal, not the remote's own calibration). KPAD's converter gives acc.z = +raw Y (0x801EB2A0)
+// and rests a face-up remote at (0, -1, 0) (0x801EAB00), so acc = (raw-X sign, -raw Z, raw Y).
+// false for any other device, before the first sample, and while input is held from the game.
+extern "C" bool NsmbwControlsReadRemoteAccel(uint32_t chan, float acc[3]) {
+    using namespace nsmbw_controls;
+    if (chan >= kPlayers || settings_overlay::InputBlocked() || NsmbwRestartBlocksInput()) return false;
+    std::lock_guard lock(g_mutex);
+    LoadLocked();
+    SDL_Gamepad* pad = ResolveLocked()[chan].pad;
+    if (!IsWiiRemote(pad)) return false;
+    static std::array<SDL_Gamepad*, kPlayers> enabledOn{};
+    if (enabledOn[chan] != pad) {
+        enabledOn[chan] = nullptr;
+        if (!SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) || !SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true)) {
+            return false;
+        }
+        enabledOn[chan] = pad;
+        if (std::getenv("NSMBW_LOG_GYRO") != nullptr) {
+            std::fprintf(stderr, "[nsmbw][wii] P%u %s: accelerometer on (%.0f Hz), nunchuk=%d\n", chan + 1,
+                         SDL_GetGamepadName(pad), SDL_GetGamepadSensorDataRate(pad, SDL_SENSOR_ACCEL),
+                         WiiRemoteHasNunchuk(pad) ? 1 : 0);
+        }
+    }
+    float a[3] = {};
+    if (!SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3)) return false;
+    if (a[0] == 0.0f && a[1] == 0.0f && a[2] == 0.0f) return false; // no report yet
+    constexpr float kG = 9.80665f;
+    acc[0] = a[0] / kG;
+    acc[1] = -a[1] / kG;
+    acc[2] = a[2] / kG;
+    return true;
 }

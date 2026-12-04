@@ -1213,6 +1213,34 @@ the affected translations and shard manifest. Both map to the same USA addresses
 - **Fix:** the lock is cleared in the pause window's `create` override (0x8015A750), so every new window starts unlocked. Developer confirmed in play (2026-12-02).
 - **Scope:** NSMBW-specific (our Restart). The class is general: an object identified only by its heap address can be a new object at the same address.
 
+## 2026-12-04 - Boot crash `missing_target 0x802d3590` after adding native code
+
+- **Symptom:** the dev build stopped at boot with `missing_target 0x802d3590`.
+- **Root cause:** three guest functions (0x80193040, 0x801949B8, 0x802D3590) are called only from native overrides through `InvokeDirectCpu`, so recursive discovery from the DOL never reached them and they had no translated body.
+- **Fix:** seeded them in `projects/nsmbw/function_map.txt` and re-translated (commit 9a2dc05). Found by scanning every `InvokeDirectCpu` target against the generated function table.
+- **Scope:** General class (functions reached only from native code need a seed); the addresses are NSMBW-specific.
+
+## 2026-12-04 - Crash when the F10 menu opens during boot
+
+- **Symptom:** opening the options menu (HOME on a Wii Remote) before the title screen crashed with a call to guest 0x0 from 0x802663CC.
+- **Root cause:** `SyncOptionsMenuSoundPause` paused the game's sound manager before it existed.
+- **Fix:** it returns early while no scene profile is set (`g_nsmbwCurrentSceneProfile` 0 or 0xFFFFFFFF), in `projects/nsmbw/native/nsmbw_kpad_overrides.cpp`.
+- **Scope:** NSMBW-specific.
+
+## 2026-12-04 - Wii Remote d-pad does nothing (SDL 3.4.4)
+
+- **Symptom:** with SDL's HIDAPI Wii driver, every button worked except the d-pad.
+- **Root cause:** SDL's built-in mapping for a lone Wii Remote puts the d-pad on hat 0, but the driver reports it as joystick buttons 11-14, so the gamepad d-pad buttons never change.
+- **Fix:** `nsmbw_controls.cpp` reads the d-pad from the raw joystick buttons (`WiiRemoteDpad`), and the F10 menu turns `SDL_EVENT_JOYSTICK_BUTTON_DOWN` 11-14 into d-pad presses (`WiiRemoteDpadJoystickButton`). Developer confirmed in play.
+- **Scope:** General (SDL bug; any SDL3 port using the Wii driver hits it).
+
+## 2026-12-04 - Nunchuk not seen; plugging it in or out during play does nothing
+
+- **Symptom:** on a Wii Remote Plus (MotionPlus inside), SDL named the device "Nintendo Wii Remote with Nunchuk" but `SDL_GamepadHasAxis(LEFTX)` was false, and the stick did nothing. A Nunchuk plugged in or out during play was never noticed.
+- **Root cause:** the first was the gamepad mapping not covering the Nunchuk on this remote; the raw joystick axes and buttons are right. For the second, SDL 3.4.4 noticed no extension change on this remote. Turning the accelerometer sensor off and on again (which makes SDL start MotionPlus) didn't help, and it produced one 8.9 g reading.
+- **Fix:** the Nunchuk is detected by name and read from raw joystick axes 0/1, button 9 (C) and axis 4 (Z). No live switching: plug the Nunchuk in or out, then turn the remote on (or off and on). Developer confirmed both layouts in play.
+- **Scope:** General (SDL behaviour); live extension switching is left open.
+
 ## Open / unconfirmed items
 
 Not fixed, or fixed by a guess. Listed so the scope split later does not miss them.

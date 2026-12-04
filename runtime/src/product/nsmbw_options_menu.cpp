@@ -278,6 +278,15 @@ std::vector<Row> BuildRows(int tab) {
         prompts.set = [](int v) { nsmbw_button_glyphs::SetChoice(v); };
         prompts.note = T("Same for every player");
         rows.push_back(std::move(prompts));
+        // Real Wii Remotes over Bluetooth (nsmbw_controls.cpp, "Wii Remotes"), for every player.
+        // Off leaves remotes to other programs (Dolphin, WiinUPro) that want them.
+        {
+            Row wii{T("Wii Remotes"), Kind::Picker, {T("Off"), T("On")}};
+            wii.value = nsmbw_controls::WiiRemotesEnabled() ? 1 : 0;
+            wii.set = [](int v) { nsmbw_controls::SetWiiRemotesEnabled(v != 0); };
+            wii.note = T("Use remotes paired over Bluetooth");
+            rows.push_back(std::move(wii));
+        }
         break;
     }
     case kSystemTab: {
@@ -955,7 +964,8 @@ void OnKey(const SDL_KeyboardEvent& k) {
 
 void OnButton(const SDL_GamepadButtonEvent& b) {
     Cmd cmd;
-    if (!FromMenuBinding(nsmbw_controls::MenuActionForButton(b.which, b.button), cmd)) switch (SDL_GamepadButton(b.button)) {
+    const int button = nsmbw_controls::MenuButtonFor(b.which, b.button); // a Wii Remote's, turned
+    if (!FromMenuBinding(nsmbw_controls::MenuActionForButton(b.which, b.button), cmd)) switch (SDL_GamepadButton(button)) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP: cmd = Cmd::Up; break;
     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: cmd = Cmd::Down; break;
     case SDL_GAMEPAD_BUTTON_DPAD_LEFT: cmd = Cmd::Left; break;
@@ -967,7 +977,7 @@ void OnButton(const SDL_GamepadButtonEvent& b) {
     case SDL_GAMEPAD_BUTTON_START: cmd = Cmd::Exit; break;
     default: return;
     }
-    if (Dispatch(cmd, SDL_GetGamepadStringForButton(SDL_GamepadButton(b.button)))) {
+    if (Dispatch(cmd, SDL_GetGamepadStringForButton(SDL_GamepadButton(button)))) {
         g.heldPad = b.which;
         g.heldButton = b.button;
     }
@@ -1069,6 +1079,16 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         case SDL_EVENT_MOUSE_WHEEL: g_mouse.wheel += e.wheel.y; break;
         case SDL_EVENT_KEY_DOWN: OnKey(e.key); break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: OnButton(e.gbutton); break;
+        case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+            if (nsmbw_controls::WiiRemoteDpadJoystickButton(e.jbutton.which, e.jbutton.button)) {
+                SDL_GamepadButtonEvent b{};
+                b.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                b.which = e.jbutton.which;
+                b.button = e.jbutton.button;
+                b.down = true;
+                OnButton(b);
+            }
+            break;
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: OnAxis(e.gaxis); break;
         default: break;
         }

@@ -63,8 +63,22 @@ void SetControllerChoice(uint32_t chan, const std::string& id);
 // menu's Input tab since 2026-11-30); nsmbw_controls.ini keeps it as "gyro_tilt".
 int GyroTiltRange(uint32_t player);
 void SetGyroTiltRange(uint32_t player, int degrees); // 0 = off, else clamped to 10..90
-// Whether the pad driving `player` has an accelerometer (false for keyboard / Xbox pads / none).
+// Whether the pad driving `player` has an accelerometer (false for keyboard / Xbox pads / none, and
+// for a Wii Remote, whose accelerometer always reaches the game as itself).
 bool HasMotionSensor(uint32_t player);
+
+// Wii Remotes paired over Bluetooth, opened by SDL's HIDAPI Wii driver (on by default; saved as
+// "wii_remotes" in nsmbw_controls.ini; NSMBW_HIDAPI_WII=0/1 overrides). A remote sends its own
+// buttons and real accelerometer data; see "Wii Remotes" in nsmbw_controls.cpp.
+bool WiiRemotesEnabled();
+void SetWiiRemotesEnabled(bool on); // applies at once (SDL watches the hint)
+// The options menu's reading of a gamepad button: for a Wii Remote, the standard button in the
+// same place for how it is held (sideways: d-pad turned, 2 / A select, 1 / B back); else `button`.
+int MenuButtonFor(uint32_t pad, int button);
+// A lone Wii Remote's d-pad arrives only as joystick button events (SDL 3.4.4 maps it to a hat the
+// driver never sends; see WiiRemoteDpad): true for such an event, which the menu treats as the
+// gamepad button of the same number.
+bool WiiRemoteDpadJoystickButton(uint32_t joystick, int button);
 
 // The options menu's bindings screen. Bindings are per player (0..3); only player 1 reads the
 // keyboard, but every player has key slots in the file.
@@ -100,3 +114,6 @@ extern "C" uint32_t NsmbwControlsPlayerCount();
 // Also once per VI frame: remote tilt from the tilt_left / tilt_right actions, -1 (left) .. +1
 // (right), proportional for sticks; 0 outside courses.
 extern "C" float NsmbwControlsReadTilt(uint32_t chan);
+// Also once per VI frame: a Wii Remote's real accelerometer as KPADStatus.acc (g, KPAD axes);
+// false when player `chan` is not on a Wii Remote or it has sent no sample yet.
+extern "C" bool NsmbwControlsReadRemoteAccel(uint32_t chan, float acc[3]);

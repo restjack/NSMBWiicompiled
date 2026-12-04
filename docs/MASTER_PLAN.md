@@ -2468,3 +2468,29 @@ smbw.rvz`, `NSMBW_SETUP_IMAGE` pointing at it): the old build deleted the image;
 - `shots/rb_sheet2.png`: the window stays with Restart selected while the course timer stays at 0:03.81 (paused), the circle closes over it, and the course comes back with its timer running.
 - Not verified: that the sound un-pauses after the restart (the game paused it with the window; needs listening).
 - Later the same day the developer found the pause menu dead after a restart: the handler lock matched the new course's pause window, allocated at the old one's address. The lock is now cleared when any pause window is created; developer confirmed it works (issues.md).
+
+## 2026-12-04 — Native Wii Remote support (branch `wiimote-native`)
+
+**What I did**
+- Turned on SDL's HIDAPI Wii driver by default, with a new "Wii Remotes" On/Off row on the Input tab (`wii_remotes` in `nsmbw_controls.ini`; `NSMBW_HIDAPI_WII=0/1` still overrides). A Wii Remote paired over Bluetooth now plays with no WiinUPro/WiitarThing.
+- A player on a Wii Remote skips the action bindings: each button sends its own WPAD bit (sideways layout), so the game handles them as on a Wii. HOME opens F10. In F10, the sideways d-pad is turned a quarter, 2/A select and 1/B go back.
+- Nunchuk: stick/d-pad = directions, A = 2, B = 1, Z = A, C = shake.
+- Real motion: `NsmbwControlsReadRemoteAccel` converts SDL's accelerometer reading to KPAD axes. The KPAD override writes `acc`, `acc_value`, `acc_speed` and `acc_vertical`, so the game's own shake detector and tilt code run on real motion. The shake and tilt keys still override while they are held.
+- A Wii Remote's GUID ignores the extension byte, so a remote keeps its player slot with or without a Nunchuk.
+
+**What broke**
+- Boot `missing_target 0x802d3590`, a crash opening F10 during boot, a dead d-pad (SDL bug) and the Nunchuk not being seen: see issues.md, 2026-12-04.
+- WiitarThing kept the remote as a virtual Xbox 360 pad and reconnected it, so the game saw the wrong device. Close WiitarThing/WiinUPro, and pair with `DevicePairingWizard.exe` (empty PIN).
+
+**What I learned**
+- SDL accel axes: SDL x = -raw X, y = raw Z, z = raw Y. KPAD acc = (x, -y, z)/g. SDL uses nominal calibration, so the remote reads 1.22 g at rest. Tilt doesn't care (`acc_vertical` is normalized), and shake uses deltas.
+- Tilt right gives positive `acc_vertical.y` (log: +0.63 right, -0.75 left), which matches the game's lift direction.
+- SDL 3.4.4 didn't notice a Nunchuk plugged in or out during play on a MotionPlus remote. Switching means turning the remote off and on.
+
+**Evidence**
+- Developer play tests: buttons, d-pad, HOME, spin from a real shake, tilt lift both ways, Nunchuk stick/Z/C, and the remote without the Nunchuk. Logs `build_nsmbw/nsmbw_*.err.log` with `NSMBW_LOG_GYRO=1 NSMBW_LOG_WII_ACCEL=1`.
+- Not tested: two remotes at once, toggling the option live, rumble/speaker/IR (not implemented).
+
+**What's next**
+- Upstream issue to discuss (CONTRIBUTING asks for one before a large PR).
+- Live Nunchuk switching would need an SDL fix or our own extension polling.

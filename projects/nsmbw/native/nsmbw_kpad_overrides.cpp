@@ -61,6 +61,13 @@
 // detector ignores frames where z changes more than y, so an instant 0 -> 1 jump in z could
 // swallow a shake made in the same frames.
 //
+// Real Wii Remotes (2026-12-04): when SDL's HIDAPI Wii driver drives a player
+// (nsmbw_controls.cpp, "Wii Remotes"), NsmbwControlsReadRemoteAccel gives that remote's
+// accelerometer in KPAD's units and axes. Then acc is the real reading, and acc_vertical, acc_value
+// and acc_speed are derived from it as KPAD would (see WriteRemoteMotion), so the game's own shake
+// detector and tilt code run on real motion. A shake key / C press or a tilt key still overrides
+// the axis it drives while active.
+//
 // The keyboard is read through aurora's PAD keyboard-binding layer (dolphin/pad.h) with the
 // GC PAD bits used only as an intermediate; SDL_PumpEvents is what actually refreshes SDL's
 // key state and nothing else in the NSMBW runtime calls it after boot (see the tick pump).
@@ -82,6 +89,7 @@ extern "C" void SDL_PumpEvents();
 extern "C" void NsmbwSkipBootScreensApply();
 extern "C" uint32_t NsmbwControlsReadWpad(uint32_t chan); // runtime/src/product/nsmbw_controls.cpp
 extern "C" float NsmbwControlsReadTilt(uint32_t chan);     // same file; -1 (left) .. +1 (right)
+extern "C" bool NsmbwControlsReadRemoteAccel(uint32_t chan, float acc[3]); // same file; Wii Remote, g
 extern "C" uint32_t NsmbwControlsPlayerCount();            // same file; 1..4
 extern "C" int32_t NsmbwOptionsMenuTakeSound();            // runtime/src/product/nsmbw_options_menu.cpp; -1 when none
 extern "C" int64_t NsmbwOptionsMenuTakeSoundPauseWord();   // same file; -1 when none
@@ -89,6 +97,7 @@ extern "C" uint32_t NsmbwMovieSkipFilterInput(uint32_t chan, uint32_t hold); // 
 extern "C" int32_t NsmbwMovieSkipTake();                   // same file; 0 none, 1 opening, 2 hint movie
 extern "C" uint32_t NsmbwTitleQuitFilterInput(uint32_t chan, uint32_t hold); // runtime/src/product/nsmbw_title_quit.cpp
 extern "C" void NsmbwWpadSetConnectedCount(uint32_t count); // nsmbw_wpad_overrides.cpp
+extern "C" uint32_t g_nsmbwCurrentSceneProfile;              // nsmbw_create_next_scene_diag.cpp; 0xFFFFFFFF before the first
 extern "C" const bool* SDL_GetKeyboardState(int* numkeys);
 // Set by nsmbw_tick_read_pump.cpp's self-test (NSMBW_AUTO_PRESS_SELFTEST): a synthetic A press
 // is delivered as one frame of "held" through the same path as a real key.
@@ -136,6 +145,11 @@ struct RemoteState {
     float accY = 0.0f;
     // Tilt (see the header comment): acc.z this tick, eased toward the bound tilt amount.
     float accZ = 0.0f;
+    // A real Wii Remote's accelerometer this tick (see "Real Wii Remotes" in the header comment).
+    bool real = false;
+    float acc[3] = {0.0f, -1.0f, 0.0f};
+    float prevAcc[3] = {0.0f, -1.0f, 0.0f};
+    float vertical[2] = {1.0f, 0.0f}; // acc_vertical, smoothed
 };
 RemoteState g_remotes[kMaxRemotes];
 constexpr uint32_t kShakeBurstTicks = 8;
@@ -267,6 +281,38 @@ void SampleKeyboardForFrame() {
         } else if (r.accZ > tiltTarget) {
             r.accZ = r.accZ - kTiltStepPerTick < tiltTarget ? tiltTarget : r.accZ - kTiltStepPerTick;
         }
+        // A real remote's reading, with a synthetic shake burst or key tilt taking its axis while
+        // one is running (a key tilt eases back to 0 before the real z returns).
+        float real[3] = {};
+        r.real = !legacy && chan < g_connectedRemotes && NsmbwControlsReadRemoteAccel(chan, real);
+        if (r.real) {
+            std::memcpy(r.prevAcc, r.acc, sizeof(r.acc));
+            std::memcpy(r.acc, real, sizeof(r.acc));
+            if (r.accY != 0.0f || r.shakeBurstTicks != 0) r.acc[1] = r.accY;
+            if (tiltTarget != 0.0f || r.accZ != 0.0f) r.acc[2] = r.accZ;
+            // KPAD's acc_vertical (0x801EB170): the unit vector (sqrt(x^2 + y^2), -z) / |a|,
+            // smoothed. Only while the remote reads roughly 1 g: a moving remote's reading is not
+            // gravity's direction, so the last angle is kept, as KPAD's weighting does.
+            const float* a = r.acc;
+            const float mag = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            // 1.5, not 1.3: SDL scales a remote with nominal calibration (100 counts per g), and the
+            // RVL-CNT-01-TR tested read 1.22-1.25 g lying still (2026-12-04).
+            if (mag > 0.75f && mag < 1.5f) {
+                const float vx = std::sqrt(a[0] * a[0] + a[1] * a[1]) / mag, vy = -a[2] / mag;
+                r.vertical[0] += (vx - r.vertical[0]) * 0.35f;
+                r.vertical[1] += (vy - r.vertical[1]) * 0.35f;
+                const float n = std::sqrt(r.vertical[0] * r.vertical[0] + r.vertical[1] * r.vertical[1]);
+                if (n > 0.0f) {
+                    r.vertical[0] /= n;
+                    r.vertical[1] /= n;
+                }
+            }
+            static const bool logWii = AURORA_ENV("NSMBW_LOG_WII_ACCEL") != nullptr;
+            if (logWii && (tick % 15u) == 0u) {
+                std::fprintf(stderr, "[nsmbw][wii] tick=%u P%u acc=(%+.2f %+.2f %+.2f) |a|=%.2f vertical=(%+.2f %+.2f)\n",
+                             tick, chan + 1, a[0], a[1], a[2], mag, r.vertical[0], r.vertical[1]);
+            }
+        }
         if (chan == 0) LogTilt(tick, -tiltTarget); // log the input (+ = right), not the acc.z target
 
         r.hold = hold & ~kHostShake;
@@ -330,6 +376,10 @@ void PlayOptionsMenuSounds() {
 void SyncOptionsMenuSoundPause() {
     const int64_t word = NsmbwOptionsMenuTakeSoundPauseWord();
     if (word < 0) return;
+    // Not in the BOOT scene (profile 0): the manager pointer is set by then, but pausing through
+    // it crashed with a call to guest 0x0 from 0x802663CC when the menu opened during the strap
+    // screens (2026-12-04, Wii Remote HOME at boot). A later resume without a pause is a no-op.
+    if (g_nsmbwCurrentSceneProfile == 0 || g_nsmbwCurrentSceneProfile == 0xFFFFFFFFu) return;
     uint32_t mgr = 0;
     if (!Memory::TryRead32(NSMBW_VA(0x8042A788u), mgr) || mgr == 0) return;
     CpuContext* ctx = CurrentCpuContext();
@@ -398,10 +448,24 @@ extern "C" int32_t NsmbwKpadRead_801ED500(uint32_t chan, uint32_t samples, uint3
             std::memcpy(&bits, &v, sizeof(bits));
             Memory::Write32(addr, bits);
         };
-        writeFloat(samples + 0x10u, r.accY);
-        writeFloat(samples + 0x14u, r.accZ);
-        writeFloat(samples + 0x54u, std::sqrt(std::fmax(0.0f, 1.0f - r.accZ * r.accZ)));
-        writeFloat(samples + 0x58u, -r.accZ);
+        if (r.real) {
+            // acc, acc_value = |acc|, acc_speed = how far acc moved since the last tick (KPAD's
+            // definitions; KPAD.h), and acc_vertical.
+            const float* a = r.acc;
+            const float d[3] = {a[0] - r.prevAcc[0], a[1] - r.prevAcc[1], a[2] - r.prevAcc[2]};
+            writeFloat(samples + 0x0Cu, a[0]);
+            writeFloat(samples + 0x10u, a[1]);
+            writeFloat(samples + 0x14u, a[2]);
+            writeFloat(samples + 0x18u, std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]));
+            writeFloat(samples + 0x1Cu, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+            writeFloat(samples + 0x54u, r.vertical[0]);
+            writeFloat(samples + 0x58u, r.vertical[1]);
+        } else {
+            writeFloat(samples + 0x10u, r.accY);
+            writeFloat(samples + 0x14u, r.accZ);
+            writeFloat(samples + 0x54u, std::sqrt(std::fmax(0.0f, 1.0f - r.accZ * r.accZ)));
+            writeFloat(samples + 0x58u, -r.accZ);
+        }
         // dev_type 0 = core remote, no extension; dpd_valid_fg 0 = no pointer data.
         if (errPtr != 0) Memory::Write32(errPtr, 0);
         return 1;

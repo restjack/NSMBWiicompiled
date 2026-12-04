@@ -80,6 +80,8 @@ constexpr Entry kEntries[] = {
     {" (not connected)", " (nicht verbunden)", " (non connectée)", " (no conectado)", " (non collegato)"},
     {"Button prompts", "Tastensymbole", "Icônes des boutons", "Iconos de botones", "Icone dei tasti"},
     {"Motion tilt", "Bewegungsneigung", "Inclinaison", "Inclinación", "Inclinazione"},
+    {"Wii Remotes", "Wii-Fernbedienungen", "Wiimotes", "Mandos de Wii", "Telecomandi Wii"},
+    {"Use remotes paired over Bluetooth", "Per Bluetooth gekoppelte Fernbedienungen nutzen", "Utiliser les Wiimotes appairées en Bluetooth", "Usar mandos emparejados por Bluetooth", "Usa i telecomandi associati via Bluetooth"},
     {"Low", "Niedrig", "Faible", "Baja", "Bassa"},
     {"Medium", "Mittel", "Moyenne", "Media", "Media"},
     {"High", "Hoch", "Haute", "Alta", "Alta"},
